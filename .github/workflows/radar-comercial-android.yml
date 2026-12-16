@@ -1,0 +1,53 @@
+name: Construir APK Radar Comercial
+
+on:
+  push:
+    branches:
+      - radar-comercial-v1
+    paths:
+      - "radar-comercial/**"
+      - ".github/workflows/radar-comercial-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: radar-comercial
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Preparar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Preparar Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Ejecutar pruebas del motor de búsqueda
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Construir APK de prueba
+        run: gradle assembleDebug --no-daemon
+
+      - name: Comprobar APK
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publicar APK para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Radar-Comercial-Android-v0.1.0
+          path: radar-comercial/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
