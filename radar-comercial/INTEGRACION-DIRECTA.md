@@ -1,46 +1,66 @@
-# Radar Comercial — decisión de integración directa
+# Radar Comercial — integración directa y decisión técnica
 
-Estado: evaluación técnica iniciada en la rama `radar-comercial-v1`.
+Estado: evaluación y diseño de conectores. Rama `radar-comercial-v1`.
 Fecha: 2026-12-17.
 
-## Objetivo del producto
+## Objetivo
 
-Radar Comercial debe detectar oportunidades de compra y venta en fuentes elegidas por el usuario, analizar el texto localmente y guardar los hallazgos únicamente en SQLite en el teléfono.
+Radar Comercial analizará fuentes conectadas directamente por el usuario, clasificará oportunidades de compra/venta y conservará los hallazgos en SQLite local. El usuario rechazó expresamente el lector de notificaciones: el servicio NotificationListener no forma parte de la arquitectura objetivo.
 
-El usuario ha rechazado expresamente el modelo basado en NotificationListenerService. La versión 0.1.1 anterior es un prototipo descartable y NO representa la arquitectura objetivo.
+La APK 0.1.1 anterior es un prototipo descartable, no una versión de la nueva arquitectura.
 
-## Hallazgo técnico que bloquea la integración universal
+## WhatsApp personal: QR de Dispositivos vinculados
 
-### WhatsApp personal
+La ruta experimental más conocida es Baileys, un cliente comunitario no oficial que implementa el protocolo de WhatsApp Web mediante WebSocket y permite emparejar con QR. No es un SDK de Meta ni una API oficial.
 
-- El QR de «Dispositivos vinculados» es un flujo de WhatsApp Web/cliente vinculado, no una API pública para que una aplicación Android de terceros lea los grupos de una cuenta personal.
-- La WhatsApp Business Platform/Cloud API es una integración oficial distinta y no equivale a vincular una cuenta personal por QR ni proporciona un lector universal de grupos personales.
-- Usar librerías que imitan WhatsApp Web/WhatsApp Multi-Device implica protocolo no oficial, dependencia de ingeniería inversa, riesgo de desconexión/bloqueo y mantenimiento continuo. No se debe prometer estabilidad ni solicitar credenciales fuera de la pantalla oficial de vinculación.
-- No implementar scraping oculto ni guardar claves de sesión sin cifrado.
+- El paquete upstream `@whiskeysockets/baileys` se encuentra en la línea 7.x; la versión publicada más reciente consultada durante esta evaluación es 7.2.3. Se debe fijar una versión exacta y revisar avisos de seguridad antes de cada build.
+- La librería permite eventos de mensajes y metadatos de grupos, pero su compatibilidad puede romperse cuando WhatsApp cambia el protocolo.
+- El uso puede contravenir condiciones de WhatsApp y provocar cierre de sesión o bloqueo de cuenta. No existe garantía de estabilidad ni acceso completo a todo el historial.
+- No pedir al usuario su contraseña ni códigos de verificación. El emparejamiento debe hacerse desde el QR oficial que se muestra en Radar y se escanea en Dispositivos vinculados.
+- La sesión contiene claves privadas y tokens. No se almacenarán en texto plano, repositorios, logs, artefactos de CI ni servicios compartidos. Antes de persistir sesión se necesita almacenamiento cifrado con clave fuera del repositorio y un mecanismo de borrado/revocación.
+- No habrá envío automático, respuestas, reacciones, joins ni publicaciones. El conector será de lectura y análisis.
+- No se debe iniciar con la cuenta principal del usuario. La primera validación será con una cuenta secundaria y un grupo de prueba, si el usuario dispone de ella.
 
-### Facebook
+Documentación y paquete consultados: npm `@whiskeysockets/baileys`, versión 7.2.3; documentación Baileys. El proyecto se declara no afiliado ni respaldado por WhatsApp/Meta.
 
-- El inicio de sesión OAuth puede autenticar al usuario para permisos que Meta conceda, pero no da acceso general a los grupos privados ni a sus publicaciones.
-- La documentación actual de Meta señala que `/me/groups` corresponde a una función retirada; el changelog de Graph API v19 documenta la retirada de Groups API y permisos asociados.
-- Por tanto, un inicio de sesión correcto NO significa que Radar pueda recorrer automáticamente los grupos del usuario.
+## WhatsApp Business Platform
 
-## Arquitectura segura que sí se puede construir
+Meta publica una Groups API dentro de WhatsApp Business Platform, pero está dirigida a casos de uso empresariales elegibles y no equivale a escanear el QR de una cuenta personal ni concede acceso universal a los grupos personales. Se evaluará como conector oficial separado si el usuario tiene una cuenta empresarial elegible y el caso de uso cumple los requisitos.
 
-1. Capa de conectores independientes: WhatsApp, Facebook y entrada compartida.
-2. Conectores oficiales primero: solo datos y permisos que la plataforma realmente entregue.
-3. Importación voluntaria desde «Compartir» hacia Radar para mensajes/publicaciones que el usuario decida analizar cuando no exista API de lectura.
-4. Motor local de intención: compra, venta, oferta, búsqueda, precio, ubicación y producto.
-5. SQLite local, deduplicación y alertas locales; sin servidor ni nube.
-6. Pantalla de fuentes/grupos con estados reales: conectado, permiso limitado, importación manual o no disponible. Nunca mostrar «conectado» si solo se abrió otra aplicación.
+## Facebook
 
-## Criterios de aceptación antes de anunciar una conexión
+- Facebook Login usa OAuth y solo concede los permisos aprobados y aceptados por el usuario.
+- La referencia actual de Meta para `/me/groups` indica expresamente que esa función fue retirada después de Graph API v3.2. El inicio de sesión no habilita un lector universal de grupos personales.
+- No automatizar el login mediante contraseñas, cookies extraídas, WebView scraping ni técnicas para evadir controles.
+- Las fuentes que se puedan importar de forma oficial o voluntaria deben etiquetarse con su alcance real. La importación manual desde «Compartir» es el fallback inicial para publicaciones que el usuario decida enviar a Radar.
 
-- Demostrar en un dispositivo real el emparejamiento QR, persistencia de sesión y recepción de un mensaje de prueba en un grupo de prueba.
-- Demostrar qué datos se pueden leer y documentar qué grupos quedan fuera.
-- Para Facebook, demostrar OAuth y lectura de una fuente concreta con permiso vigente; no asumir acceso a Groups API.
-- No automatizar acciones, enviar mensajes ni publicar en nombre del usuario.
-- Probar desconexión, cierre de sesión, revocación y borrado local de datos.
+## Arquitectura propuesta
 
-## Próxima decisión necesaria
+1. Android app nativa: interfaz, gestión de fuentes, motor de clasificación, SQLite local y notificaciones internas.
+2. WhatsApp experimental: componente aislado con Baileys 7.x, solo lectura, QR y selección de grupos. No se mezcla con la app Android ni se simula conexión cuando el servicio no está activo.
+3. Seguridad de sesión: almacenamiento cifrado y local siempre que sea viable; si requiere un servicio externo, el usuario debe conocer dónde se almacenan las claves y aceptar esa arquitectura antes de vincular la cuenta.
+4. Facebook: OAuth oficial solo para permisos disponibles; sin prometer acceso a grupos.
+5. Importación manual: Android Sharesheet como entrada universal.
+6. Motor: intención compra/venta, producto, precio, cantidad, ubicación, contacto, fecha, deduplicación y prioridad.
+7. Privacidad: datos de oportunidades almacenados localmente, controles para borrar cada fuente, cerrar sesión y eliminar datos.
 
-No hay una integración oficial que cumpla simultáneamente «QR de cuenta personal + lectura de todos los grupos de WhatsApp» y «login Facebook + lectura de todos los grupos». Antes de implementar un cliente no oficial de WhatsApp, el usuario debe aceptar expresamente el riesgo de bloqueo/desconexión y que no se puede garantizar acceso a todos los chats. Para Facebook, la lectura general de grupos no se puede prometer ni siquiera con OAuth.
+## Bloqueos que deben resolverse antes de una APK conectable
+
+- Definir dónde se ejecutará Baileys. Un servicio Render gratuito puede dormir y su disco efímero no sirve para mantener una sesión segura; no desplegar ni guardar sesiones personales allí por defecto.
+- Integrar almacenamiento de sesión cifrado y probar que claves y credenciales nunca se filtran en logs/artefactos.
+- Probar QR, reconexión, selección de grupos y lectura de mensajes nuevos en dispositivo real con cuenta secundaria.
+- Aclarar qué mensajes se entregan al dispositivo vinculado; no asumir que se recuperará todo el historial anterior.
+- Facebook necesita una fuente autorizada concreta; OAuth por sí solo no basta.
+
+## Criterios de aceptación
+
+No llamar «conectado» a un conector hasta que:
+- El QR se haya emparejado de verdad y la sesión se haya reanudado después de reiniciar el componente.
+- El usuario vea los grupos que realmente se pueden listar y pueda seleccionar cuáles analizar.
+- Un mensaje de prueba de un grupo seleccionado produzca un hallazgo local correcto.
+- Se comprueben desconexión, cierre de sesión, revocación y borrado de credenciales.
+- Los límites y riesgos estén visibles en la app.
+
+## Estado actual
+
+La rama contiene el prototipo de notificaciones 0.1.1 y documentación de decisión. Aún no existe conector QR funcional, ni Facebook OAuth integrado, ni una APK nueva. El siguiente desarrollo debe sustituir la arquitectura de notificaciones, no disfrazarla como integración directa.
