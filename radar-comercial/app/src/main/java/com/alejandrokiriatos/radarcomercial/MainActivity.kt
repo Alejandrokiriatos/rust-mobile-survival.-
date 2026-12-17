@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var pairingCodeLabel: TextView
     private lateinit var groupsContainer: LinearLayout
     private lateinit var matchesContainer: LinearLayout
+    private lateinit var keywordsContainer: LinearLayout
     private lateinit var keywordInput: EditText
 
     private val groupChecks = linkedMapOf<String, CheckBox>()
@@ -277,13 +278,13 @@ class MainActivity : Activity() {
                 showToast("Escribe primero un recurso")
             } else if (database.addKeyword(term)) {
                 keywordInput.text.clear()
-                renderKeywords(keywordCard)
+                renderKeywordRows(keywordsContainer)
                 showToast("Recurso añadido")
             } else {
                 showToast("Ese recurso ya existe")
             }
         }
-        val keywordsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        keywordsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         keywordCard.addView(keywordsContainer, matchWidth())
         renderKeywordRows(keywordsContainer)
         page.addView(keywordCard, matchWidth())
