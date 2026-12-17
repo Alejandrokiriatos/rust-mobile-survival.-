@@ -1,66 +1,60 @@
 # Radar Comercial — integración directa y decisión técnica
 
-Estado: evaluación y diseño de conectores. Rama `radar-comercial-v1`.
-Fecha: 2026-12-17.
+Fecha de actualización: 17-12-2026
+Rama de trabajo: `radar-comercial-v1`
 
 ## Objetivo
 
-Radar Comercial analizará fuentes conectadas directamente por el usuario, clasificará oportunidades de compra/venta y conservará los hallazgos en SQLite local. El usuario rechazó expresamente el lector de notificaciones: el servicio NotificationListener no forma parte de la arquitectura objetivo.
+Radar Comercial analiza fuentes de compra/venta conectadas voluntariamente por el usuario, clasifica oportunidades y guarda coincidencias en SQLite local. El usuario rechazó expresamente leer notificaciones como método principal. La arquitectura de esta rama ya eliminó ese servicio y lo sustituyó por una primera integración local con Termux.
 
-La APK 0.1.1 anterior es un prototipo descartable, no una versión de la nueva arquitectura.
+La APK 0.1.1 era un prototipo anterior y no debe usarse como referencia de la nueva integración.
 
-## WhatsApp personal: QR de Dispositivos vinculados
+## WhatsApp personal: QR / código de Dispositivos vinculados
 
-La ruta experimental más conocida es Baileys, un cliente comunitario no oficial que implementa el protocolo de WhatsApp Web mediante WebSocket y permite emparejar con QR. No es un SDK de Meta ni una API oficial.
+Se implementó un conector experimental mediante `@whiskeysockets/baileys` 7.2.3, ejecutado en Node.js LTS dentro de Termux en el mismo teléfono. La receta actual de Termux `nodejs-lts` entrega Node.js 24.24.0, compatible con el mínimo Node.js 20 de Baileys.
 
-- El paquete upstream `@whiskeysockets/baileys` se encuentra en la línea 7.x; la versión publicada más reciente consultada durante esta evaluación es 7.2.3. Se debe fijar una versión exacta y revisar avisos de seguridad antes de cada build.
-- La librería permite eventos de mensajes y metadatos de grupos, pero su compatibilidad puede romperse cuando WhatsApp cambia el protocolo.
-- El uso puede contravenir condiciones de WhatsApp y provocar cierre de sesión o bloqueo de cuenta. No existe garantía de estabilidad ni acceso completo a todo el historial.
-- No pedir al usuario su contraseña ni códigos de verificación. El emparejamiento debe hacerse desde el QR oficial que se muestra en Radar y se escanea en Dispositivos vinculados.
-- La sesión contiene claves privadas y tokens. No se almacenarán en texto plano, repositorios, logs, artefactos de CI ni servicios compartidos. Antes de persistir sesión se necesita almacenamiento cifrado con clave fuera del repositorio y un mecanismo de borrado/revocación.
-- No habrá envío automático, respuestas, reacciones, joins ni publicaciones. El conector será de lectura y análisis.
-- No se debe iniciar con la cuenta principal del usuario. La primera validación será con una cuenta secundaria y un grupo de prueba, si el usuario dispone de ella.
+El conector incluye:
+- API local ligada únicamente a `127.0.0.1:8765`.
+- Token aleatorio Bearer de 256 bits mostrado por Termux y guardado cifrado por Android Keystore AES-GCM en Radar.
+- Emparejamiento con QR o código por número de teléfono, utilizando el menú oficial «Dispositivos vinculados» de WhatsApp.
+- Descubrimiento de grupos y selección explícita de grupos a analizar.
+- Lectura de texto/pies de foto de mensajes nuevos de grupos seleccionados; sin historial completo garantizado.
+- Estado de autenticación y hasta 150 eventos recientes mantenidos en RAM. Las credenciales y claves Signal no se escriben a disco en esta prueba; reiniciar Termux requiere emparejar de nuevo.
+- Cierre de sesión remoto mediante el botón de Radar, mientras el servicio sigue activo.
+- Ninguna acción de envío, respuesta, reacción, unión a grupos o publicación.
 
-Documentación y paquete consultados: npm `@whiskeysockets/baileys`, versión 7.2.3; documentación Baileys. El proyecto se declara no afiliado ni respaldado por WhatsApp/Meta.
-
-## WhatsApp Business Platform
-
-Meta publica una Groups API dentro de WhatsApp Business Platform, pero está dirigida a casos de uso empresariales elegibles y no equivale a escanear el QR de una cuenta personal ni concede acceso universal a los grupos personales. Se evaluará como conector oficial separado si el usuario tiene una cuenta empresarial elegible y el caso de uso cumple los requisitos.
+Baileys es comunitario, no oficial y no está afiliado ni respaldado por WhatsApp/Meta. Puede desconectarse, romperse por cambios de protocolo o provocar restricciones de cuenta. Primera prueba obligatoria: cuenta secundaria y grupo de prueba, nunca la cuenta principal.
 
 ## Facebook
 
-- Facebook Login usa OAuth y solo concede los permisos aprobados y aceptados por el usuario.
-- La referencia actual de Meta para `/me/groups` indica expresamente que esa función fue retirada después de Graph API v3.2. El inicio de sesión no habilita un lector universal de grupos personales.
-- No automatizar el login mediante contraseñas, cookies extraídas, WebView scraping ni técnicas para evadir controles.
-- Las fuentes que se puedan importar de forma oficial o voluntaria deben etiquetarse con su alcance real. La importación manual desde «Compartir» es el fallback inicial para publicaciones que el usuario decida enviar a Radar.
+Facebook Login es OAuth y concede solo los permisos aprobados. La capacidad general `/me/groups` fue retirada tras Graph API v3.2. No se promete acceso universal a grupos personales. La futura integración solo usará fuentes oficiales disponibles y permisos aprobados; importación manual desde Compartir queda como alternativa voluntaria.
 
-## Arquitectura propuesta
+## Arquitectura actual
 
-1. Android app nativa: interfaz, gestión de fuentes, motor de clasificación, SQLite local y notificaciones internas.
-2. WhatsApp experimental: componente aislado con Baileys 7.x, solo lectura, QR y selección de grupos. No se mezcla con la app Android ni se simula conexión cuando el servicio no está activo.
-3. Seguridad de sesión: almacenamiento cifrado y local siempre que sea viable; si requiere un servicio externo, el usuario debe conocer dónde se almacenan las claves y aceptar esa arquitectura antes de vincular la cuenta.
-4. Facebook: OAuth oficial solo para permisos disponibles; sin prometer acceso a grupos.
-5. Importación manual: Android Sharesheet como entrada universal.
-6. Motor: intención compra/venta, producto, precio, cantidad, ubicación, contacto, fecha, deduplicación y prioridad.
-7. Privacidad: datos de oportunidades almacenados localmente, controles para borrar cada fuente, cerrar sesión y eliminar datos.
+1. Android nativo: interfaz, palabras de búsqueda, motor de clasificación y SQLite local.
+2. Termux: proceso Node con Baileys aislado y enlazado a loopback local.
+3. Seguridad: el token de la API local queda cifrado con Android Keystore; las claves de WhatsApp permanecen solo en memoria en esta primera prueba.
+4. Facebook: conector OAuth oficial pendiente, limitado a permisos y fuentes concedidas.
+5. Fallback: entrada manual voluntaria desde Android Sharesheet pendiente de integrar.
 
-## Bloqueos que deben resolverse antes de una APK conectable
+## Pruebas automáticas
 
-- Definir dónde se ejecutará Baileys. Un servicio Render gratuito puede dormir y su disco efímero no sirve para mantener una sesión segura; no desplegar ni guardar sesiones personales allí por defecto.
-- Integrar almacenamiento de sesión cifrado y probar que claves y credenciales nunca se filtran en logs/artefactos.
-- Probar QR, reconexión, selección de grupos y lectura de mensajes nuevos en dispositivo real con cuenta secundaria.
-- Aclarar qué mensajes se entregan al dispositivo vinculado; no asumir que se recuperará todo el historial anterior.
-- Facebook necesita una fuente autorizada concreta; OAuth por sí solo no basta.
+GitHub Actions para el puente Node 24:
+- instala Baileys 7.2.3;
+- comprueba sintaxis del servidor;
+- ejecuta pruebas de extracción y filtro de mensajes;
+- verifica las exportaciones `makeWASocket` y `initAuthCreds`.
 
-## Criterios de aceptación
+La ejecución inicial del puente terminó con éxito. La compilación Android y sus pruebas Gradle deben terminar en la última revisión antes de distribuir una APK.
 
-No llamar «conectado» a un conector hasta que:
-- El QR se haya emparejado de verdad y la sesión se haya reanudado después de reiniciar el componente.
-- El usuario vea los grupos que realmente se pueden listar y pueda seleccionar cuáles analizar.
-- Un mensaje de prueba de un grupo seleccionado produzca un hallazgo local correcto.
-- Se comprueben desconexión, cierre de sesión, revocación y borrado de credenciales.
-- Los límites y riesgos estén visibles en la app.
+## Pendiente de validación real
 
-## Estado actual
+- Instalar Termux y Radar en el TECNO BG6, verificar `process.arch`, memoria y espacio disponible.
+- Emparejar una cuenta secundaria mediante QR desde otro dispositivo o código de vinculación en el mismo teléfono.
+- Confirmar listado y selección de grupos, y detectar un mensaje nuevo de prueba.
+- Medir RAM, batería, datos y estabilidad manteniendo Termux en primer plano.
+- Validar cerrar sesión, revocar dispositivo vinculado y borrado de token.
+- Diseñar cifrado persistente de sesión solo después de tener una necesidad real y pruebas de protección/borrado; no guardar claves en texto plano.
+- Implementar Facebook únicamente con permisos reales y una fuente disponible.
 
-La rama contiene el prototipo de notificaciones 0.1.1 y documentación de decisión. Aún no existe conector QR funcional, ni Facebook OAuth integrado, ni una APK nueva. El siguiente desarrollo debe sustituir la arquitectura de notificaciones, no disfrazarla como integración directa.
+No marcar «conectado» ni «listo para producción» sin una vinculación real y un mensaje de prueba recibido.
