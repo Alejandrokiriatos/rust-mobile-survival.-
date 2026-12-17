@@ -17,7 +17,7 @@ Abre Termux y pega el bloque completo:
 
 ```sh
 pkg update -y
-pkg install -y nodejs-lts curl
+pkg install -y nodejs-lts npm curl
 node -p "'Node ' + process.version + ' | arquitectura ' + process.arch + ' | plataforma ' + process.platform"
 mkdir -p ~/radar-whatsapp
 cd ~/radar-whatsapp
