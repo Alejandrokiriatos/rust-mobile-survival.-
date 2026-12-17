@@ -47,7 +47,7 @@ jobs:
       - name: Publicar APK para descargar
         uses: actions/upload-artifact@v4
         with:
-          name: Radar-Comercial-Android-v0.1.0
+          name: Radar-Comercial-Android-v0.1.1
           path: radar-comercial/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
