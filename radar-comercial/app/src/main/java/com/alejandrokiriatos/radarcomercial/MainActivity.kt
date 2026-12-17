@@ -48,7 +48,7 @@ class MainActivity : Activity() {
 
     private val groupChecks = linkedMapOf<String, CheckBox>()
     private var pollRunning = false
-    private var pollBusy = false
+    @Volatile private var pollBusy = false
     private var lastMessageCursor = 0L
 
     private val pollTask = object : Runnable {
@@ -306,12 +306,6 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun renderKeywords(container: LinearLayout) {
-        val parent = container.parent as? LinearLayout ?: return
-        val rows = parent.getChildAt(parent.childCount - 1) as? LinearLayout ?: return
-        renderKeywordRows(rows)
-    }
-
     private fun renderKeywordRows(container: LinearLayout) {
         container.removeAllViews()
         database.keywords().forEach { keyword ->
@@ -326,10 +320,21 @@ class MainActivity : Activity() {
                 setTextColor(Color.WHITE)
             }
             row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addAction(row, "Quitar", false) {
-                database.deleteKeyword(keyword.id)
-                renderKeywordRows(container)
+            val removeButton = Button(this).apply {
+                text = "Quitar"
+                textSize = 11f
+                isAllCaps = false
+                setTextColor(Color.rgb(255, 177, 177))
+                background = rounded(Color.rgb(48, 38, 43), 10)
+                setOnClickListener {
+                    database.deleteKeyword(keyword.id)
+                    renderKeywordRows(container)
+                }
             }
+            row.addView(removeButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(40)
+            ))
             container.addView(row, matchWidth())
         }
         if (database.keywords().isEmpty()) {
