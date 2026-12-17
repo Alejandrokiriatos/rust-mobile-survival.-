@@ -1,175 +1,479 @@
 package com.alejandrokiriatos.radarcomercial
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val database by lazy { RadarDatabase.get(this) }
+    private lateinit var tokenStore: SecureTokenStore
+    private val api = WhatsAppLocalApi()
+    private val worker = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
+
     private lateinit var page: LinearLayout
+    private lateinit var statusLabel: TextView
+    private lateinit var tokenInput: EditText
+    private lateinit var phoneInput: EditText
+    private lateinit var qrImage: ImageView
+    private lateinit var pairingCodeLabel: TextView
+    private lateinit var groupsContainer: LinearLayout
+    private lateinit var matchesContainer: LinearLayout
+    private lateinit var keywordInput: EditText
+
+    private val groupChecks = linkedMapOf<String, CheckBox>()
+    private var pollRunning = false
+    private var pollBusy = false
+    private var lastMessageCursor = 0L
+
+    private val pollTask = object : Runnable {
+        override fun run() {
+            if (!pollRunning) return
+            pollBridge()
+            handler.postDelayed(this, 4000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 701)
-        }
+        tokenStore = SecureTokenStore(this)
         render()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::page.isInitialized) render()
+        startPolling()
+    }
+
+    override fun onPause() {
+        stopPolling()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopPolling()
+        worker.shutdownNow()
+        super.onDestroy()
     }
 
     private fun render() {
-        val scroll = ScrollView(this).apply { setBackgroundColor(Color.rgb(12, 18, 25)) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(12, 18, 25))
+        }
         page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(28))
+            setPadding(dp(18), dp(22), dp(18), dp(30))
         }
         scroll.addView(page)
         setContentView(scroll)
 
         addText(page, "RADAR COMERCIAL", 13, Color.rgb(93, 220, 167), true)
-        addText(page, "Encuentra recursos antes de que se agoten", 25, Color.WHITE, true)
-        addText(page, "Vigilancia local de avisos de WhatsApp y Facebook. Tus datos permanecen en este teléfono.", 14, Color.rgb(183, 195, 207))
-        addSpace(page, 18)
+        addText(page, "Oportunidades de compra y venta", 25, Color.WHITE, true)
+        addText(
+            page,
+            "Conexión local experimental con WhatsApp. Esta versión no utiliza el lector de notificaciones: el conector se ejecuta en Termux dentro del propio teléfono.",
+            14,
+            Color.rgb(183, 195, 207)
+        )
 
-        val enabled = notificationAccessEnabled()
-        val statusCard = newCard()
-        addText(statusCard,
-            if (enabled) "● Captura de notificaciones ACTIVADA" else "○ Captura de notificaciones DESACTIVADA",
-            16, if (enabled) Color.rgb(93, 220, 167) else Color.rgb(255, 190, 100), true)
-        addText(statusCard,
-            "Android solo entrega a Radar los avisos que WhatsApp y Facebook publican en el sistema. Para recibir más avisos, activa las notificaciones de los grupos en cada aplicación.",
-            13, Color.rgb(203, 212, 220))
-        addButton(statusCard,
-            if (enabled) "Revisar permiso de notificaciones" else "Activar acceso a notificaciones"
-        ) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        addSpace(page, 16)
+        val setup = newCard()
+        addText(setup, "1. Preparar el conector local", 18, Color.WHITE, true)
+        addText(
+            setup,
+            "Instala Termux, descarga el conector y arráncalo. Cuando aparezca el token de 64 caracteres, cópialo aquí. El servicio solo escucha en 127.0.0.1:8765; no se expone a Internet ni a la red Wi-Fi.",
+            13,
+            Color.rgb(199, 211, 221)
+        )
+        addAction(setup, "Abrir instrucciones de Termux") {
+            openUrl("https://github.com/Alejandrokiriatos/rust-mobile-survival.-/blob/radar-comercial-v1/radar-comercial/termux-bridge/INSTALL-TERMUX.md")
         }
-        page.addView(statusCard, matchWidth())
-        addSpace(page, 18)
+        addAction(setup, "Abrir Termux") {
+            val launch = packageManager.getLaunchIntentForPackage("com.termux")
+            if (launch != null) startActivity(launch)
+            else openUrl("https://f-droid.org/packages/com.termux/")
+        }
+        page.addView(setup, matchWidth())
 
-        addText(page, "1. Recursos que quieres comprar", 18, Color.WHITE, true)
-        addText(page, "Añade palabras. Radar también reconoce variantes habituales y sinónimos.", 13, Color.rgb(170, 183, 196))
-        val termInput = EditText(this).apply {
-            hint = "Ej. varilla, chocolate, electrodo..."
+        addSpace(page, 12)
+        val connection = newCard()
+        addText(connection, "2. Conectar Radar con el servicio", 18, Color.WHITE, true)
+        statusLabel = addText(connection, "Estado: esperando el conector local", 14, Color.rgb(255, 190, 100), true)
+        tokenInput = EditText(this).apply {
+            hint = "Pega aquí el token que muestra Termux"
             setHintTextColor(Color.rgb(130, 143, 156))
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 14f
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(Color.rgb(31, 42, 54), 12)
+            setText(tokenStore.read().orEmpty())
+        }
+        connection.addView(tokenInput, matchWidth(dp(50)))
+        addAction(connection, "Guardar token de forma cifrada") {
+            val token = tokenInput.text.toString().trim()
+            try {
+                tokenStore.save(token)
+                showToast("Token guardado con Android Keystore")
+                startPolling()
+            } catch (error: Exception) {
+                showToast(error.message ?: "Token no válido")
+            }
+        }
+        addAction(connection, "Comprobar conexión local") {
+            performWithToken { token ->
+                api.health()
+                val status = api.status(token)
+                "Servicio activo · WhatsApp: " + status.optString("status", "desconocido")
+            }
+        }
+        addAction(connection, "Iniciar vinculación de WhatsApp") {
+            performWithToken {
+                api.connect(it)
+                "Solicitud enviada. Espera a que aparezca el QR o solicita el código alternativo."
+            }
+        }
+        addAction(connection, "Mostrar QR de vinculación") {
+            performWithToken { token ->
+                val dataUrl = api.qr(token)
+                val encoded = dataUrl.substringAfter(",", "")
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalStateException("No se pudo leer el QR")
+                runOnUiThread {
+                    qrImage.setImageBitmap(bitmap)
+                    qrImage.visibility = View.VISIBLE
+                }
+                "QR recibido. Para escanearlo necesitas otro dispositivo; en este mismo móvil usa el código alternativo."
+            }
+        }
+        qrImage = ImageView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        connection.addView(qrImage, LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+            gravity = Gravity.CENTER
+            topMargin = dp(8)
+            bottomMargin = dp(8)
+        })
+        addText(
+            connection,
+            "El QR se puede escanear desde otro equipo. Para vincular desde este mismo teléfono, usa «Vincular con número de teléfono» en Dispositivos vinculados.",
+            12,
+            Color.rgb(179, 193, 205)
+        )
+        phoneInput = EditText(this).apply {
+            hint = "Número con código de país, solo dígitos"
+            setHintTextColor(Color.rgb(130, 143, 156))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
             setSingleLine(true)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.rgb(31, 42, 54), 12)
         }
-        page.addView(termInput, matchWidth(dp(50)))
-        addButton(page, "＋ Añadir recurso") {
-            val term = termInput.text.toString().trim()
-            if (term.isBlank()) {
-                Toast.makeText(this, "Escribe un recurso primero", Toast.LENGTH_SHORT).show()
-            } else if (database.addKeyword(term)) {
-                termInput.text.clear()
-                Toast.makeText(this, "Recurso añadido", Toast.LENGTH_SHORT).show()
-                render()
-            } else {
-                Toast.makeText(this, "Ese recurso ya está en la lista", Toast.LENGTH_SHORT).show()
+        connection.addView(phoneInput, matchWidth(dp(50)))
+        addAction(connection, "Obtener código alternativo") {
+            val number = phoneInput.text.toString().filter { char -> char.isDigit() }
+            performWithToken { token ->
+                val code = api.pairingCode(token, number)
+                runOnUiThread { pairingCodeLabel.text = "Código de vinculación: " + code }
+                "Abre WhatsApp → Dispositivos vinculados → Vincular con número de teléfono e introduce el código."
             }
         }
+        pairingCodeLabel = addText(connection, "Código de vinculación: todavía no solicitado", 17, Color.rgb(93, 220, 167), true)
+        addAction(connection, "Actualizar lista de grupos") {
+            performWithToken { token ->
+                val groups = api.groups(token)
+                runOnUiThread { renderGroups(groups) }
+                "Grupos recibidos: " + groups.length()
+            }
+        }
+        addAction(connection, "Cerrar sesión y desvincular WhatsApp") {
+            performWithToken { token ->
+                api.logout(token)
+                tokenStore.clear()
+                lastMessageCursor = 0L
+                runOnUiThread {
+                    tokenInput.text.clear()
+                    qrImage.setImageDrawable(null)
+                    qrImage.visibility = View.GONE
+                    pairingCodeLabel.text = "Código de vinculación: todavía no solicitado"
+                    groupsContainer.removeAllViews()
+                    groupChecks.clear()
+                    statusLabel.text = "Estado: sesión desvinculada y token borrado"
+                }
+                "Sesión local borrada. Comprueba también Dispositivos vinculados en WhatsApp."
+            }
+        }
+        page.addView(connection, matchWidth())
 
+        addSpace(page, 12)
+        val groupsCard = newCard()
+        addText(groupsCard, "3. Elegir grupos para analizar", 18, Color.WHITE, true)
+        addText(
+            groupsCard,
+            "Solo se guardarán oportunidades de los grupos que marques. Los chats privados quedan fuera.",
+            12,
+            Color.rgb(177, 191, 203)
+        )
+        groupsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        groupsCard.addView(groupsContainer, matchWidth())
+        addAction(groupsCard, "Guardar selección de grupos") {
+            val selected = groupChecks.filterValues { it.isChecked }.keys.toList()
+            performWithToken { token ->
+                val result = api.saveGroupSelection(token, selected)
+                "Grupos seleccionados: " + (result.optJSONArray("selected")?.length() ?: 0)
+            }
+        }
+        page.addView(groupsCard, matchWidth())
+
+        addSpace(page, 12)
+        val keywordCard = newCard()
+        addText(keywordCard, "4. Productos que te interesan", 18, Color.WHITE, true)
+        addText(keywordCard, "Añade recursos y Radar buscará coincidencias en los mensajes recibidos.", 12, Color.rgb(177, 191, 203))
+        keywordInput = EditText(this).apply {
+            hint = "Ej. varilla, chocolate, electrodos..."
+            setHintTextColor(Color.rgb(130, 143, 156))
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(Color.rgb(31, 42, 54), 12)
+        }
+        keywordCard.addView(keywordInput, matchWidth(dp(50)))
+        addAction(keywordCard, "Añadir recurso") {
+            val term = keywordInput.text.toString().trim()
+            if (term.isBlank()) {
+                showToast("Escribe primero un recurso")
+            } else if (database.addKeyword(term)) {
+                keywordInput.text.clear()
+                renderKeywords(keywordCard)
+                showToast("Recurso añadido")
+            } else {
+                showToast("Ese recurso ya existe")
+            }
+        }
+        val keywordsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        keywordCard.addView(keywordsContainer, matchWidth())
+        renderKeywordRows(keywordsContainer)
+        page.addView(keywordCard, matchWidth())
+
+        addSpace(page, 12)
+        val matchesCard = newCard()
+        addText(matchesCard, "5. Oportunidades encontradas", 18, Color.WHITE, true)
+        matchesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        matchesCard.addView(matchesContainer, matchWidth())
+        page.addView(matchesCard, matchWidth())
+        renderMatches()
+
+        addSpace(page, 12)
+        addText(
+            page,
+            "Privacidad y límites: el token se guarda cifrado con Android Keystore. Esta prueba no guarda en disco las claves de WhatsApp; al cerrar Termux tendrás que vincular otra vez. Baileys no es oficial y puede provocar restricciones en la cuenta. Usa una cuenta secundaria. No se envían mensajes ni se ejecutan acciones dentro de los grupos.",
+            11,
+            Color.rgb(143, 159, 174)
+        )
+    }
+
+    private fun renderKeywords(container: LinearLayout) {
+        val parent = container.parent as? LinearLayout ?: return
+        val rows = parent.getChildAt(parent.childCount - 1) as? LinearLayout ?: return
+        renderKeywordRows(rows)
+    }
+
+    private fun renderKeywordRows(container: LinearLayout) {
+        container.removeAllViews()
         database.keywords().forEach { keyword ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(6), dp(8))
-                background = rounded(Color.rgb(24, 34, 45), 12)
+                setPadding(dp(8), dp(6), dp(4), dp(6))
             }
-            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            addText(info, keyword.term, 15, Color.WHITE, true)
-            addText(info, keyword.aliases.take(7).joinToString(" · "), 11, Color.rgb(164, 179, 192))
-            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addButton(row, "Quitar", false) {
+            val label = TextView(this).apply {
+                text = keyword.term + "  ·  " + keyword.aliases.take(5).joinToString(" / ")
+                textSize = 12f
+                setTextColor(Color.WHITE)
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addAction(row, "Quitar", false) {
                 database.deleteKeyword(keyword.id)
-                render()
+                renderKeywordRows(container)
             }
-            page.addView(row, matchWidth())
-            addSpace(page, 6)
+            container.addView(row, matchWidth())
         }
         if (database.keywords().isEmpty()) {
-            addText(page, "Todavía no has añadido recursos. Prueba con chocolate, varilla o electrodos.", 13, Color.rgb(160, 174, 188))
+            addText(container, "Aún no hay recursos añadidos.", 12, Color.rgb(160, 174, 188))
         }
-
-        addSpace(page, 20)
-        addText(page, "2. Aplicaciones vigiladas", 18, Color.WHITE, true)
-        addAppCard("WhatsApp", "Avisos de chats y grupos que el sistema muestre.", "com.whatsapp")
-        addAppCard("Facebook", "Avisos de grupos y publicaciones que Facebook envíe al teléfono.", "com.facebook.katana")
-        addText(page,
-            "Importante: configura WhatsApp para mostrar notificaciones de tus grupos y Facebook para avisarte de publicaciones de los grupos que te interesan. Esta versión no puede abrir ni recorrer mensajes ocultos dentro de las aplicaciones.",
-            12, Color.rgb(255, 195, 117))
-
-        addSpace(page, 20)
-        addText(page, "3. Oportunidades detectadas", 18, Color.WHITE, true)
-        val hits = database.matches()
-        if (hits.isEmpty()) {
-            addText(page, "Aún no hay coincidencias. Cuando llegue un aviso con uno de tus recursos, aparecerá aquí y recibirás una notificación.", 13, Color.rgb(160, 174, 188))
-        } else {
-            hits.forEach { hit ->
-                val card = newCard()
-                addText(card, "¡" + hit.requestedTerm + " encontrado!", 16, Color.rgb(93, 220, 167), true)
-                addText(card, hit.sourceApp + " · " + hit.sourceGroup, 12, Color.rgb(202, 213, 222), true)
-                addText(card, SimpleDateFormat("dd/MM/yyyy · HH:mm:ss", Locale.getDefault()).format(Date(hit.createdAt)), 11, Color.rgb(145, 160, 174))
-                addText(card, hit.content, 13, Color.WHITE)
-                addText(card, "Detectado: " + hit.detectedPhrase, 11, Color.rgb(93, 220, 167))
-                page.addView(card, matchWidth())
-                addSpace(page, 8)
-            }
-        }
-
-        addSpace(page, 14)
-        addText(page, "Privacidad: no se inicia sesión dentro de Radar, no se guardan contraseñas y no se envían datos a servidores. La base SQLite está en el almacenamiento privado de la aplicación.", 11, Color.rgb(133, 149, 165))
     }
 
-    private fun addAppCard(title: String, detail: String, appPackage: String) {
-        val card = newCard()
-        addText(card, title, 15, Color.WHITE, true)
-        addText(card, detail, 12, Color.rgb(176, 190, 203))
-        addButton(card, "Abrir ajustes de notificaciones") {
-            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, appPackage)
+    private fun renderGroups(groups: org.json.JSONArray) {
+        groupsContainer.removeAllViews()
+        groupChecks.clear()
+        for (index in 0 until groups.length()) {
+            val item = groups.optJSONObject(index) ?: continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            val check = CheckBox(this).apply {
+                text = item.optString("name", "Grupo WhatsApp")
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                isChecked = item.optBoolean("selected")
             }
+            groupChecks[id] = check
+            groupsContainer.addView(check, matchWidth())
+        }
+        if (groupChecks.isEmpty()) {
+            addText(groupsContainer, "No se han descubierto grupos todavía. Confirma que WhatsApp esté conectado y actualiza la lista.", 12, Color.rgb(160, 174, 188))
+        }
+    }
+
+    private fun renderMatches() {
+        matchesContainer.removeAllViews()
+        val matches = database.matches()
+        if (matches.isEmpty()) {
+            addText(
+                matchesContainer,
+                "Todavía no hay coincidencias. Activa al menos un grupo y añade palabras de interés.",
+                13,
+                Color.rgb(160, 174, 188)
+            )
+            return
+        }
+        matches.forEach { hit ->
+            val card = newCard()
+            addText(card, "¡" + hit.requestedTerm + " encontrado!", 15, Color.rgb(93, 220, 167), true)
+            addText(card, hit.sourceApp + " · " + hit.sourceGroup, 12, Color.rgb(202, 213, 222), true)
+            addText(
+                card,
+                SimpleDateFormat("dd/MM/yyyy · HH:mm:ss", Locale.getDefault()).format(Date(hit.createdAt)),
+                11,
+                Color.rgb(145, 160, 174)
+            )
+            addText(card, hit.content, 13, Color.WHITE)
+            addText(card, "Detectado: " + hit.detectedPhrase, 11, Color.rgb(93, 220, 167))
+            matchesContainer.addView(card, matchWidth())
+            addSpace(matchesContainer, 7)
+        }
+    }
+
+    private fun pollBridge() {
+        val token = tokenStore.read() ?: return
+        if (pollBusy) return
+        pollBusy = true
+        worker.execute {
             try {
-                startActivity(intent)
-            } catch (_: Exception) {
-                Toast.makeText(this, "No se pudieron abrir los ajustes de " + title, Toast.LENGTH_SHORT).show()
+                val status = api.status(token)
+                val incoming = api.messages(token, lastMessageCursor)
+                val keywords = database.keywords()
+                for (message in incoming) {
+                    lastMessageCursor = maxOf(lastMessageCursor, message.receivedAt)
+                    val hit = KeywordMatcher.findMatch(message.text, keywords) ?: continue
+                    val sourceKey = message.groupJid + ":" + message.id
+                    database.insertMatch(
+                        sourceKey,
+                        hit,
+                        "WhatsApp local",
+                        message.groupName,
+                        message.text,
+                        if (message.receivedAt > 0L) message.receivedAt else System.currentTimeMillis()
+                    )
+                }
+                runOnUiThread {
+                    statusLabel.text =
+                        "Estado: " + status.optString("status", "desconocido") +
+                        " · grupos " + status.optInt("selectedGroups") +
+                        " · mensajes " + status.optInt("capturedMessages")
+                    statusLabel.setTextColor(
+                        if (status.optString("status") == "connected") Color.rgb(93, 220, 167)
+                        else Color.rgb(255, 190, 100)
+                    )
+                    renderMatches()
+                    pollBusy = false
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    statusLabel.text = "Estado: conector local no disponible"
+                    statusLabel.setTextColor(Color.rgb(255, 190, 100))
+                    pollBusy = false
+                }
             }
         }
-        page.addView(card, matchWidth())
-        addSpace(page, 8)
     }
 
-    private fun notificationAccessEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
-        return enabled.split(":").any { it.contains(packageName, ignoreCase = true) }
+    private fun startPolling() {
+        if (pollRunning) return
+        pollRunning = true
+        handler.post(pollTask)
+    }
+
+    private fun stopPolling() {
+        pollRunning = false
+        handler.removeCallbacks(pollTask)
+    }
+
+    private fun performWithToken(action: (String) -> String) {
+        val token = tokenInput.text.toString().trim()
+        if (token.isBlank()) {
+            showToast("Pega y guarda primero el token que muestra Termux")
+            return
+        }
+        worker.execute {
+            try {
+                val message = action(token)
+                runOnUiThread {
+                    statusLabel.text = "Estado: " + message
+                    statusLabel.setTextColor(Color.rgb(93, 220, 167))
+                    pollBridge()
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    statusLabel.text = "Error: " + (error.message ?: "no se pudo completar la acción")
+                    statusLabel.setTextColor(Color.rgb(255, 150, 120))
+                }
+            }
+        }
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            showToast("No se pudo abrir el enlace")
+        }
+    }
+
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun newCard(): LinearLayout = LinearLayout(this).apply {
@@ -178,7 +482,13 @@ class MainActivity : Activity() {
         background = rounded(Color.rgb(24, 34, 45), 16)
     }
 
-    private fun addText(target: LinearLayout, value: String, size: Int, color: Int, bold: Boolean = false) {
+    private fun addText(
+        target: LinearLayout,
+        value: String,
+        size: Int,
+        color: Int,
+        bold: Boolean = false
+    ): TextView {
         val view = TextView(this).apply {
             text = value
             textSize = size.toFloat()
@@ -188,19 +498,26 @@ class MainActivity : Activity() {
         }
         target.addView(view, matchWidth())
         addSpace(target, 5)
+        return view
     }
 
-    private fun addButton(target: LinearLayout, value: String, filled: Boolean = true, action: () -> Unit) {
+    private fun addAction(
+        target: LinearLayout,
+        value: String,
+        filled: Boolean = true,
+        action: () -> Unit
+    ) {
         val button = Button(this).apply {
             text = value
             textSize = 13f
             isAllCaps = false
             setTextColor(if (filled) Color.rgb(8, 24, 27) else Color.rgb(255, 177, 177))
-            background = if (filled) rounded(Color.rgb(93, 220, 167), 12) else rounded(Color.rgb(48, 38, 43), 10)
+            background = if (filled) rounded(Color.rgb(93, 220, 167), 12)
+                else rounded(Color.rgb(48, 38, 43), 10)
             setOnClickListener { action() }
         }
         target.addView(button, matchWidth(dp(46)))
-        addSpace(target, 6)
+        addSpace(target, 5)
     }
 
     private fun addSpace(target: LinearLayout, height: Int) {
