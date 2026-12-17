@@ -1,0 +1,43 @@
+name: Validar conector WhatsApp local
+
+on:
+  push:
+    branches:
+      - radar-comercial-v1
+    paths:
+      - "radar-comercial/termux-bridge/**"
+      - ".github/workflows/radar-whatsapp-local.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: radar-comercial/termux-bridge
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Preparar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: radar-comercial/termux-bridge/package.json
+
+      - name: Instalar conector
+        run: npm install --no-audit --no-fund
+
+      - name: Validar sintaxis del servidor
+        run: node --check server.mjs
+
+      - name: Probar extracción y filtros de mensajes
+        run: npm test
+
+      - name: Comprobar exportaciones de Baileys
+        run: |
+          node --input-type=module -e "import makeWASocket, { initAuthCreds } from '@whiskeysockets/baileys'; if (typeof makeWASocket !== 'function' || typeof initAuthCreds !== 'function') process.exit(1); console.log('Baileys importado correctamente')"
