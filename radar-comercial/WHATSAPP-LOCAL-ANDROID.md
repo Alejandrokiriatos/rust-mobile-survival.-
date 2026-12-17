@@ -1,50 +1,60 @@
-# WhatsApp local en Android — evaluación de viabilidad
+# WhatsApp local en Android — evaluación y estado de implementación
 
 Fecha: 2026-12-17
 Proyecto: Radar Comercial
 Rama: radar-comercial-v1
 
-## Decisión técnica preliminar
+## Decisión técnica actual
 
-No integrar todavía Baileys dentro del APK mediante nodejs-mobile. El runtime Android publicado por nodejs-mobile llega a Node.js 18.20.4, mientras que la documentación actual de Baileys 7.2.3 exige Node.js 20.0.0 o posterior y rechaza instalaciones con versiones inferiores. Por tanto, el camino de runtime embebido conocido no satisface el requisito de versión actual.
+La ruta elegida para el primer prototipo es Termux en el mismo teléfono, con Node.js LTS y Baileys 7.2.3. La investigación actual encontró que Termux ofrece Node.js LTS 24.24.0, que cumple el mínimo Node.js 20 exigido por Baileys 7.2.3. Por eso el runtime móvil Node 18 ya no es el camino considerado.
 
-Fuentes consultadas:
-- Baileys installation: https://github.com/WhiskeySockets/docs/blob/main/installation.mdx
-- nodejs-mobile releases: https://github.com/nodejs-mobile/nodejs-mobile/releases
-- nodejs-mobile FAQ: https://github.com/nodejs-mobile/nodejs-mobile/blob/main/doc_mobile/FAQ.md
+Fuentes técnicas:
+- Baileys: https://github.com/WhiskeySockets/Baileys
+- Requisitos de Baileys: https://github.com/WhiskeySockets/Baileys/blob/master/packages/baileys/engine-requirements.js
+- Paquete Node LTS de Termux: https://github.com/termux/termux-packages/tree/master/packages/nodejs-lts
 
-## Ruta local para prototipo
+## Arquitectura implementada en la rama
 
-Evaluar un proceso Node.js 20+ ejecutándose en el propio teléfono mediante Termux, con la APK Android como interfaz y cliente local. El proceso escucharía únicamente en localhost y expondría una API limitada para:
-- mostrar estado real del conector;
-- entregar QR de emparejamiento;
-- listar chats/grupos realmente disponibles;
-- recibir eventos de mensajes de grupos seleccionados;
-- detener, desvincular y borrar sesión.
+- Android nativo mantiene interfaz, términos de interés y SQLite local.
+- Un servicio Node.js en Termux ejecuta Baileys, y solo escucha en 127.0.0.1:8765.
+- La APK habla con el puente mediante HTTP loopback y un token local aleatorio.
+- El token se guarda cifrado mediante Android Keystore AES-GCM.
+- El estado de autenticación de WhatsApp (credenciales y claves Signal) permanece en memoria del proceso; no se escribe en disco. Cada reinicio de Termux requiere volver a vincular. Esto es deliberado para la primera prueba, evitando persistir claves de sesión personales sin un diseño de almacenamiento cifrado probado.
+- El usuario escoge grupos que el conector realmente haya descubierto; solo los mensajes nuevos de esos grupos se analizan.
+- El puente mantiene un máximo de 150 eventos recientes en RAM. La aplicación guarda coincidencias de palabras clave en la base SQLite privada local.
 
-No exponer el puerto a la red Wi-Fi ni a Internet. No incluir secretos en URL, logs, exportaciones o repositorio. La sesión debe persistirse en almacenamiento privado de Termux con permisos restrictivos y cifrado adicional antes de usar una cuenta real. Evaluar Android battery optimization y reconexión tras cierre del proceso.
+Endpoints locales: /health, /v1/status, /v1/connect, /v1/qr, /v1/pairing-code, /v1/groups, /v1/groups/selection, /v1/messages y /v1/logout.
 
-## Limitaciones y seguridad
+## Restricciones de seguridad y uso
 
-- Termux sería una dependencia adicional y el usuario tendría que iniciar el servicio local; no sería una experiencia de un solo APK.
-- Android puede detener procesos en segundo plano, especialmente en equipos con memoria limitada o ahorro de batería. Se debe medir consumo y estabilidad en el dispositivo real antes de decidir.
-- Baileys no es oficial ni está respaldado por WhatsApp. Puede desconectarse, romperse por cambios del protocolo o provocar restricciones de cuenta.
-- La primera prueba debe usar una cuenta secundaria y un grupo de prueba. Nunca pedir contraseña ni código de verificación.
-- El conector será estrictamente de lectura. No enviar mensajes, unirse a grupos, reaccionar ni publicar.
-- No afirmar que se recupera todo el historial; validar exactamente qué mensajes y grupos aparecen después de emparejar.
+- Baileys es un cliente comunitario no oficial, no afiliado ni respaldado por WhatsApp/Meta. Puede dejar de funcionar con cambios de protocolo, desconectarse o provocar restricciones de cuenta.
+- La primera prueba debe usar una cuenta secundaria y un grupo de prueba. No introducir contraseñas ni códigos de verificación en Radar o en GitHub.
+- El QR se escanea desde otro dispositivo. Para vincular desde el mismo teléfono existe el mecanismo oficial de WhatsApp «Vincular con número de teléfono» y el código de emparejamiento del puente.
+- Lectura únicamente. No enviar mensajes, responder, reaccionar, unirse a grupos ni publicar.
+- Solo texto y pies de foto de mensajes nuevos. No descarga adjuntos, no lee chats privados y no promete recuperar el historial anterior.
+- Si se detiene Termux sin pulsar antes «Cerrar sesión y desvincular WhatsApp», las claves volátiles se pierden pero puede quedar una entrada vinculada en la cuenta. Quitarla desde Dispositivos vinculados o usar el botón de cierre de sesión antes de apagar el servicio.
+- No exponer el puerto de Termux a Wi-Fi/Internet ni mover la sesión a Render gratis o almacenamiento efímero.
 
-## Pruebas antes de integrar
+## Facebook
 
-1. Confirmar arquitectura del dispositivo (arm64-v8a o armeabi-v7a) y versión real de Node.js en Termux.
-2. Instalar versión exacta y segura de Baileys (no usar versiones vulnerables; fijar 7.2.3 y lockfile después de validar).
-3. Arrancar un servidor local mínimo ligado a 127.0.0.1.
-4. Probar QR y emparejamiento con cuenta secundaria.
-5. Leer un mensaje nuevo en un grupo de prueba seleccionado.
-6. Probar reinicio, pérdida de red, cierre forzado, revocación y borrado de sesión.
-7. Medir RAM, batería, datos móviles y tamaño de instalación.
+El login OAuth oficial solo concede permisos aprobados. La antigua capacidad general /me/groups fue retirada tras Graph API v3.2; no se promete leer automáticamente todos los grupos. La integración de Facebook queda separada y solo usará fuentes oficiales disponibles o importación manual voluntaria desde Compartir.
 
-## Criterio para continuar
+## Estado al 17 de diciembre de 2026
 
-Solo si las pruebas pasan se implementará el puente Android ↔ proceso local y se retirará el NotificationListenerService de la arquitectura final. La APK 0.1.1 sigue siendo un prototipo anterior y no debe presentarse como conector directo.
+Completado en la rama:
+- Servicio local de Termux con Baileys 7.2.3 y token en memoria.
+- API de salud, conexión, QR/código alternativo, grupos, selección, lectura y cierre de sesión.
+- Cliente Android loopback y almacenamiento cifrado del token con Android Keystore.
+- Pantalla de Radar reemplazada: ya no muestra el lector de notificaciones.
+- El permiso y servicio NotificationListener fueron retirados del Manifest.
+- CI de GitHub para Node 24 instaló Baileys, comprobó sintaxis, ejecutó pruebas unitarias y verificó exports. Resultado: success.
 
-Si Termux no resulta estable o seguro en el teléfono, detener esta ruta y presentar alternativas antes de mover credenciales a cualquier servidor. No usar Render gratuito para guardar una sesión personal.
+Pendiente de validar:
+- Build APK Android y tests Gradle en CI para la revisión más reciente.
+- Instalar la APK en el TECNO BG6 y validar conexión con Termux local.
+- Emparejar cuenta secundaria, listar grupos, seleccionar grupo y leer un mensaje de prueba.
+- Medir RAM, batería, consumo de datos y estabilidad con Termux en primer plano.
+- Implementar almacenamiento de sesión cifrado persistente solo si la prueba demuestra que realmente hace falta, con ciclo de borrado/revocación probado.
+- Facebook OAuth para permisos y fuentes concretas disponibles.
+
+No considerar el conector listo para producción ni vincular la cuenta principal hasta completar pruebas reales.
