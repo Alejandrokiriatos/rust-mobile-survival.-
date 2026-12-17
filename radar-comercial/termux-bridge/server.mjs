@@ -158,6 +158,8 @@ async function connectWhatsApp() {
   runtime.socket = socket;
 
   socket.ev.on("connection.update", (update) => {
+    // Ignore late events from a socket that the user has already replaced or logged out.
+    if (runtime.socket !== socket) return;
     if (update.qr) {
       runtime.qr = update.qr;
       runtime.status = "awaiting_pairing";
@@ -179,11 +181,21 @@ async function connectWhatsApp() {
     }
   });
 
-  socket.ev.on("chats.upsert", (chats) => addGroups(chats));
-  socket.ev.on("chats.set", ({ chats }) => addGroups(chats));
-  socket.ev.on("groups.upsert", (groups) => addGroups(groups));
-  socket.ev.on("groups.update", (groups) => addGroups(groups));
-  socket.ev.on("messages.upsert", ({ messages, type }) => recordMessages(messages, type));
+  socket.ev.on("chats.upsert", (chats) => {
+    if (runtime.socket === socket) addGroups(chats);
+  });
+  socket.ev.on("chats.set", ({ chats }) => {
+    if (runtime.socket === socket) addGroups(chats);
+  });
+  socket.ev.on("groups.upsert", (groups) => {
+    if (runtime.socket === socket) addGroups(groups);
+  });
+  socket.ev.on("groups.update", (groups) => {
+    if (runtime.socket === socket) addGroups(groups);
+  });
+  socket.ev.on("messages.upsert", ({ messages, type }) => {
+    if (runtime.socket === socket) recordMessages(messages, type);
+  });
 }
 
 async function logoutWhatsApp() {
@@ -321,7 +333,16 @@ server.listen(PORT, HOST, () => {
 });
 
 async function shutdown() {
-  try { await logoutWhatsApp(); } catch {}
+  // Stop the local process without sending a remote logout. Remote unlinking is
+  // only performed by the explicit /v1/logout action.
+  const socket = runtime.socket;
+  runtime.socket = null;
+  runtime.authKeys.clear();
+  runtime.qr = null;
+  runtime.pairingCode = null;
+  if (socket) {
+    try { socket.end(new Error("Local bridge stopped")); } catch {}
+  }
   server.close(() => process.exit(0));
 }
 process.on("SIGINT", shutdown);
