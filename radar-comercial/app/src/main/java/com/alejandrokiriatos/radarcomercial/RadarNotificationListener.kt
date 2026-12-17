@@ -35,7 +35,8 @@ class RadarNotificationListener : NotificationListenerService() {
         extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(bodyParts::add)
         extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(bodyParts::add)
         extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }?.let(bodyParts::addAll)
-        val text = bodyParts.distinct().joinToString("\n").take(4000)
+        bodyParts += extractMessagingLines(extras)
+        val text = bodyParts.filter { it.isNotBlank() }.distinct().joinToString("\n").take(4000)
         val postedAt = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
         val dedupe = sbn.packageName + "|" + sbn.key + "|" + postedAt + "|" + text.hashCode()
         if (recentKeys.put(dedupe, System.currentTimeMillis()) != null) return
@@ -55,9 +56,8 @@ class RadarNotificationListener : NotificationListenerService() {
             return
         }
 
-        // Android a veces adjunta una miniatura al aviso. Solo se analiza esa
-        // miniatura si la propia app la expone en los extras de la notificación.
-        // No se intenta leer la pantalla privada de WhatsApp/Facebook.
+        // Solo analiza miniaturas que la propia aplicación de origen adjunta al aviso.
+        // No captura pantalla ni intenta entrar en conversaciones privadas.
         extractNotificationBitmaps(extras).forEachIndexed { index, bitmap ->
             try {
                 recognizer.process(InputImage.fromBitmap(bitmap, 0))
@@ -74,6 +74,32 @@ class RadarNotificationListener : NotificationListenerService() {
                 // Una miniatura no válida no debe detener la captura de avisos.
             }
         }
+    }
+
+    /**
+     * Algunas versiones de WhatsApp entregan mensajes individuales como bundles
+     * dentro de android.messages, en vez de EXTRA_TEXT/EXTRA_TEXT_LINES.
+     * Se extraen texto y remitente sin acceder al contenido interno de la app.
+     */
+    private fun extractMessagingLines(extras: Bundle): List<String> {
+        val result = mutableListOf<String>()
+        val keys = listOf("android.messages", "android.messages.historic")
+        for (key in keys) {
+            val messages = try {
+                extras.getParcelableArray(key)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            messages.forEach { parcelable ->
+                val message = parcelable as? Bundle ?: return@forEach
+                val body = message.getCharSequence("text")?.toString()?.trim().orEmpty()
+                if (body.isBlank()) return@forEach
+                val sender = message.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                result += if (sender.isBlank()) body else "$sender: $body"
+            }
+        }
+        return result
     }
 
     private fun extractNotificationBitmaps(extras: Bundle): List<Bitmap> {
