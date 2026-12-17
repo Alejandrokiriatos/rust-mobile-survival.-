@@ -122,6 +122,10 @@ function recordMessages(messages, type) {
     if (!isGroupJid(jid) || !runtime.selectedGroups.has(jid) || item?.key?.fromMe) continue;
     const text = extractMessageText(item.message);
     if (!text) continue;
+    const receivedAt = Math.max(
+      Date.now(),
+      (runtime.messages[runtime.messages.length - 1]?.receivedAt || 0) + 1
+    );
     runtime.messages.push({
       id: String(item.key?.id || randomBytes(8).toString("hex")),
       groupJid: jid,
@@ -129,7 +133,7 @@ function recordMessages(messages, type) {
       senderJid: String(item.key?.participant || ""),
       text,
       timestamp: Number(item.messageTimestamp || Math.floor(Date.now() / 1000)),
-      receivedAt: Date.now(),
+      receivedAt,
     });
     if (runtime.messages.length > 150) runtime.messages.splice(0, runtime.messages.length - 150);
   }
@@ -178,6 +182,12 @@ async function connectWhatsApp() {
       runtime.lastError = "WhatsApp cerró la conexión. Vuelve a emparejar si es necesario.";
       runtime.socket = null;
       runtime.authKeys.clear();
+    }
+  });
+
+  socket.ev.on("creds.update", (updates) => {
+    if (runtime.socket === socket && updates && typeof updates === "object") {
+      Object.assign(auth.creds, updates);
     }
   });
 
