@@ -1,82 +1,75 @@
 # Instalar la prueba local de WhatsApp en Termux
 
-Esta carpeta contiene un conector experimental para lectura de mensajes de grupos seleccionados. No es una APK ni forma parte todavía de la interfaz final de Radar Comercial.
+Esta versión incorpora una primera integración entre la APK Radar Comercial y un conector Node.js que corre en el mismo teléfono. La APK no abre la cuenta de WhatsApp por sí sola: Termux mantiene el proceso local.
 
-## Requisitos
+## Antes de empezar
 
-- Android 7 o superior; el teléfono del usuario utiliza Android 13.
-- Termux actualizado (preferiblemente v0.118.0 o posterior), instalado desde una única fuente oficial compatible. No mezclar APK de F-Droid y GitHub: sus firmas pueden diferir.
-- Node.js LTS de Termux 20 o superior.
-- Espacio para descargar Termux, Node y dependencias. La instalación universal de Termux y su bootstrap pueden rondar 180 MB.
-- Para el primer emparejamiento, usar una cuenta secundaria de WhatsApp y un grupo de prueba.
+- Android 13 es compatible a nivel de sistema.
+- Instala Termux actualizado desde una sola fuente oficial. No mezcles versiones de F-Droid y GitHub porque pueden tener firmas distintas.
+- La receta actual de `nodejs-lts` de Termux ofrece Node.js 24.24.0; Baileys 7.2.3 exige Node.js 20 o superior.
+- Reserva aproximadamente 180 MB o más para Termux, bootstrap, Node y dependencias. El consumo exacto varía por arquitectura y versión.
+- La primera prueba debe hacerse con una cuenta secundaria de WhatsApp y un grupo de prueba. El conector es comunitario/no oficial y WhatsApp puede desconectarlo o restringir la cuenta.
+- No introduzcas contraseñas, códigos de verificación ni tokens en el repositorio. No compartas el token que aparece en Termux.
 
-## Descarga ligera de esta carpeta
+## Instalar y arrancar
 
-Abrir Termux y ejecutar estos comandos:
+Abre Termux y pega el bloque completo:
 
 ```sh
 pkg update -y
 pkg install -y nodejs-lts curl
-node --version
+node -p "'Node ' + process.version + ' | arquitectura ' + process.arch + ' | plataforma ' + process.platform"
 mkdir -p ~/radar-whatsapp
 cd ~/radar-whatsapp
 BASE="https://raw.githubusercontent.com/Alejandrokiriatos/rust-mobile-survival.-/radar-comercial-v1/radar-comercial/termux-bridge"
 curl -fL "$BASE/package.json" -o package.json
 curl -fL "$BASE/core.mjs" -o core.mjs
 curl -fL "$BASE/server.mjs" -o server.mjs
-curl -fL "$BASE/.gitignore" -o .gitignore
 npm install --omit=dev
+node --check server.mjs
 npm test
 npm start
 ```
 
-El primer `npm install` descarga Baileys 7.2.3 y sus dependencias. No debe cambiarse por una versión más antigua: Baileys advierte que 7.1.1 a 7.2.1 tienen una vulnerabilidad crítica; 7.2.2 o posterior es el mínimo recomendado.
+La primera instalación de dependencias puede tardar y consumir datos móviles. Si falla la instalación de Baileys/WASM, no fuerces versiones antiguas ni instales paquetes de fuentes desconocidas; copia el error para revisarlo.
 
-## Cómo comprobar el entorno
+Al arrancar, Termux mostrará un token aleatorio de 64 caracteres. Déjalo ejecutándose en primer plano durante la prueba.
 
-En Termux ejecutar:
+## Conectar desde Radar Comercial
 
-```sh
-node -p "'Node ' + process.version + ' | arquitectura ' + process.arch + ' | plataforma ' + process.platform"
-```
+1. Abre Radar Comercial 0.2.0 Local Preview.
+2. Copia el token mostrado en Termux, pégalo en la casilla de Radar y pulsa «Guardar token de forma cifrada».
+3. Pulsa «Comprobar conexión local» y después «Iniciar vinculación de WhatsApp».
+4. Para emparejar con QR, muéstralo en Radar y escanéalo desde otro dispositivo: WhatsApp → Dispositivos vinculados → Vincular dispositivo.
+5. Como el QR no puede escanearse con la misma pantalla del teléfono, también puedes introducir tu número con código de país y usar «Obtener código alternativo». En WhatsApp, abre Dispositivos vinculados → Vincular con número de teléfono e introduce el código que muestra Radar.
+6. Espera a que Radar muestre «connected», pulsa «Actualizar lista de grupos», marca solo el grupo de prueba y pulsa «Guardar selección de grupos».
+7. Añade términos de interés; los mensajes de texto y pies de foto nuevos de ese grupo se analizarán localmente.
 
-El script soporta las arquitecturas que el Node de Termux pueda ejecutar. En caso de error de instalación de WebAssembly o del paquete Baileys, guardar el texto del error y detenerse; no intentar bajar a una versión vulnerable.
+No des por hecho que el historial anterior aparecerá. Esta prueba escucha eventos nuevos y solo procesa grupos seleccionados.
 
-## API local
+## Cómo funciona el puente local
 
-El servidor escucha exclusivamente en `127.0.0.1:8765`, no en la red Wi-Fi ni en Internet. Al iniciar muestra un token aleatorio de 64 caracteres; copiarlo directamente en la futura pantalla de conexión de Radar. El token solo vive en memoria y cambia al reiniciar.
+- El servidor escucha exclusivamente en `127.0.0.1:8765`; no abre el puerto a la red Wi-Fi ni a Internet.
+- La API requiere un token aleatorio Bearer. Radar lo guarda cifrado con Android Keystore AES-GCM.
+- La sesión de WhatsApp y las claves Signal permanecen solo en memoria en esta prueba. No se guardan en archivos, SQLite, logs ni GitHub.
+- Si Termux se cierra o Android mata el proceso, las claves desaparecen y hay que volver a vincular. El token local cambia al reiniciar Termux y Radar debe recibir el nuevo.
+- Para revisar la salud local, desde otra sesión Termux: `curl http://127.0.0.1:8765/health`.
 
-Todos los endpoints excepto `/health` requieren el encabezado:
+## Privacidad, límites y salida segura
 
-```
-Authorization: Bearer TU_TOKEN
-```
+- Solo mensajes de texto y pies de foto nuevos de grupos marcados; máximo 150 eventos recientes en RAM del puente.
+- No lee chats privados, no descarga imágenes/archivos, no publica, no responde, no reacciona, no se une a grupos y no ejecuta acciones en tu nombre.
+- Baileys no es una API oficial de Meta/WhatsApp; no hay garantía de continuidad, acceso a todos los mensajes ni ausencia de restricciones de cuenta.
+- Para salir y desvincular, usa el botón «Cerrar sesión y desvincular WhatsApp» de Radar mientras Termux siga abierto. Después puedes cerrar Termux. Si cierras Termux a la fuerza sin cerrar sesión, la sesión local en RAM se pierde, pero puede quedar una entrada de dispositivo vinculado en WhatsApp; elimínala manualmente desde Dispositivos vinculados.
+- La APK utiliza HTTP solo para hablar con `127.0.0.1`. No cambies la dirección del servidor a una IP de Wi-Fi ni publiques el puerto.
+- No habilites arranque automático ni Termux:Boot hasta comprobar consumo y estabilidad en el TECNO. Mantén Termux en primer plano durante la primera prueba; Android puede detener procesos en segundo plano.
 
-Prueba de estado desde otra sesión Termux:
+## Comprobaciones automáticas ya realizadas
 
-```sh
-curl http://127.0.0.1:8765/health
-curl -H "Authorization: Bearer TU_TOKEN" http://127.0.0.1:8765/v1/status
-```
+GitHub Actions comprobó:
+- instalación de Baileys 7.2.3 en Node 24;
+- sintaxis del servidor;
+- importación de las funciones exportadas por Baileys;
+- pruebas de extracción de texto y filtro de grupos.
 
-Endpoints de la versión 0.1:
-- `POST /v1/connect`: inicia el emparejamiento.
-- `GET /v1/qr`: devuelve un QR PNG como data URL mientras esté disponible.
-- `POST /v1/pairing-code` con JSON `{"phoneNumber":"535XXXXXXXX"}`: alternativa para introducir un código desde «Dispositivos vinculados → Vincular con número de teléfono» en el mismo móvil.
-- `GET /v1/groups`: lista los grupos que el conector haya podido descubrir.
-- `POST /v1/groups/selection` con JSON `{"groupIds":["ID@g.us"]}`: activa solo esos grupos para análisis.
-- `GET /v1/messages`: obtiene mensajes nuevos capturados de los grupos elegidos.
-- `POST /v1/logout`: cierra la sesión vinculada y borra el estado de autenticación en memoria.
-
-## Limitaciones deliberadas de esta prueba
-
-- No se guarda la sesión de WhatsApp en disco. Si Termux se cierra o el teléfono mata el proceso, hay que emparejar otra vez. Se eligió así para validar el flujo sin dejar claves de sesión persistentes ni sin cifrar.
-- El servidor guarda mensajes en RAM, hasta 150 eventos recientes; no hay historial duradero todavía.
-- Solo procesa texto y pies de foto de mensajes nuevos de grupos seleccionados; no descarga adjuntos ni lee chats privados.
-- No envía mensajes, no responde, no reacciona, no se une a grupos y no publica.
-- No se garantiza la recuperación del historial anterior.
-- Baileys es un proyecto independiente y no oficial, no está respaldado por WhatsApp/Meta. Su uso puede provocar desconexiones o restricciones de la cuenta. Continuar solo con cuenta secundaria y aceptando ese riesgo.
-
-## Android puede cerrar procesos
-
-En Android 12 y posteriores, Termux puede verse afectado por límites del sistema y por la optimización de batería. Mantener Termux en primer plano durante la primera prueba y desactivar la optimización de batería solo para Termux si el fabricante permite esa opción. No instalar Termux:Boot ni activar ejecución permanente hasta medir estabilidad y batería.
+Todavía faltan emparejamiento QR/código, lectura en un grupo real y prueba de consumo/estabilidad en el teléfono físico.
